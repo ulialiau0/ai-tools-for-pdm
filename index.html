@@ -229,6 +229,17 @@
         submitButton.hidden = !nameInput.value.trim();
       });
 
+      async function api(url, options) {
+        const response = await fetch(url, options);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const error = new Error(data.message || "Не удалось выполнить запрос.");
+          error.status = response.status;
+          throw error;
+        }
+        return data;
+      }
+
       function updateFreeCount() {
         const remaining = times.filter(time => !bookings[time]).length;
         if (remaining === 1) freeCount.textContent = "1 слот свободен";
@@ -264,30 +275,40 @@
           status.className = "slot-status";
           status.textContent = name ? "Занято" : "Свободно";
           info.append(status);
+
           if (name) {
             const person = document.createElement("span");
             person.className = "slot-name";
             person.textContent = name;
             info.append(person);
           }
-
           row.append(timeLabel, info);
+
+          const button = document.createElement("button");
+          button.type = "button";
           if (name) {
-            const button = document.createElement("button");
             button.className = "cancel-button";
-            button.type = "button";
             button.textContent = "Отменить запись";
             button.setAttribute("aria-label", `Отменить запись на ${time}, записан ${name}`);
-            button.addEventListener("click", () => {
-              bookings[time] = "";
-              renderSlots();
-              announce(`Запись на ${time} отменена. Слот снова свободен.`);
+            button.addEventListener("click", async () => {
+              button.disabled = true;
+              try {
+                const result = await api("/api/reset", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ slotId: time })
+                });
+                bookings[time] = "";
+                if (selectedTime === time) selectedTime = "";
+                renderSlots();
+                announce(result.message || `Запись на ${time} отменена. Слот снова свободен.`);
+              } catch (error) {
+                button.disabled = false;
+                announce(error.message);
+              }
             });
-            row.append(button);
           } else {
-            const button = document.createElement("button");
             button.className = "choose-button";
-            button.type = "button";
             button.textContent = selectedTime === time ? "Выбрано" : "Выбрать слот";
             button.setAttribute("aria-pressed", String(selectedTime === time));
             button.addEventListener("click", () => {
@@ -298,33 +319,65 @@
               renderSlots();
               nameInput.focus();
             });
-            row.append(button);
           }
+          row.append(button);
           slotList.append(row);
         });
         updateFreeCount();
       }
 
-      form.addEventListener("submit", event => {
-        event.preventDefault();
-        const name = nameInput.value.trim().replace(/\s+/g, " ");
-        if (!selectedTime || !name) return;
-        if (bookings[selectedTime]) {
-          feedback.textContent = "Это время уже заняли. Выберите другой свободный слот.";
-          return;
+      async function refreshMenu() {
+        const menu = await api("/api/menu");
+        if (!Array.isArray(menu.slots)) throw new Error("Сервер вернул некорректное меню.");
+        times.forEach(time => { bookings[time] = ""; });
+        menu.slots.forEach(slot => {
+          const time = String(slot.id || slot.time || "");
+          if (Object.prototype.hasOwnProperty.call(bookings, time)) bookings[time] = slot.employeeName || "";
+        });
+        slotList.dataset.selectedSlot = menu.selectedSlot || "";
+        if (selectedTime && bookings[selectedTime]) {
+          selectedTime = "";
+          form.hidden = true;
         }
-        bookings[selectedTime] = name;
-        const bookedTime = selectedTime;
-        selectedTime = "";
-        form.hidden = true;
-        nameInput.value = "";
-        submitButton.hidden = true;
-        feedback.textContent = "";
         renderSlots();
-        announce(`Готово! Вы записаны на ${bookedTime}.`);
+      }
+
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        const fullName = nameInput.value.trim().replace(/\s+/g, " ");
+        if (!selectedTime || !fullName) return;
+        submitButton.disabled = true;
+        try {
+          const result = await api("/api/selection", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ slotId: selectedTime, fullName })
+          });
+          bookings[result.slot.id] = result.slot.employeeName;
+          const bookedTime = selectedTime;
+          selectedTime = "";
+          form.hidden = true;
+          nameInput.value = "";
+          submitButton.hidden = true;
+          submitButton.disabled = false;
+          feedback.textContent = "";
+          renderSlots();
+          announce(result.message || `Готово! Вы записаны на ${bookedTime}.`);
+        } catch (error) {
+          feedback.textContent = error.message;
+          if (error.status === 409) {
+            await refreshMenu().catch(() => {});
+            announce(error.message);
+          }
+        } finally {
+          submitButton.disabled = false;
+        }
       });
 
-      renderSlots();
+      refreshMenu().catch(error => {
+        freeCount.textContent = "Меню пока недоступно";
+        announce(error.message);
+      });
     })();
   </script>
 </body>
