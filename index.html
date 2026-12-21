@@ -82,17 +82,15 @@
     .slot-name { display: block; overflow: hidden; margin-top: 4px; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
     .slot.is-booked { background: #f3f6f9; }
     .slot.is-booked .slot-status { color: #788899; }
-    .slot.is-booked .slot-status::before { background: #a4b2c0; }
+    .slot.is-booked .slot-status::before { display: none; }
     .slot.is-booked .slot-time { color: #718194; }
-    .choose-button, .submit-button, .cancel-button {
+    .choose-button, .submit-button {
       border: 0; border-radius: 10px; background: var(--blue); color: white;
       cursor: pointer; font-size: 12px; font-weight: 750; transition: background .16s ease, transform .16s ease;
     }
-    .choose-button, .cancel-button { padding: 10px 12px; }
-    .cancel-button { background: #d54d55; }
-    .choose-button:hover, .submit-button:hover, .cancel-button:hover { background: var(--blue-dark); transform: translateY(-1px); }
-    .cancel-button:hover { background: #b93640; }
-    .choose-button:disabled, .cancel-button:disabled { background: #a7b7c6; cursor: default; transform: none; }
+    .choose-button { padding: 10px 12px; }
+    .choose-button:hover, .submit-button:hover { background: var(--blue-dark); transform: translateY(-1px); }
+    .choose-button:disabled { background: #a7b7c6; cursor: default; transform: none; }
     .booking-form { margin-top: 17px; padding: 18px; border: 1px solid #d4e2ef; border-radius: 15px; background: #f0f6fc; }
     .form-title { margin: 0 0 12px; font-size: 14px; font-weight: 800; }
     .form-row { display: flex; gap: 9px; }
@@ -107,8 +105,12 @@
     .feeding-icon { display: grid; place-items: center; width: 41px; height: 41px; margin-bottom: 16px; border: 1px solid rgba(255,255,255,.25); border-radius: 13px; font-size: 21px; }
     .feeding-card h2 { max-width: 190px; color: white; font-size: 22px; line-height: 1.15; }
     .feeding-time { margin: 9px 0 0; color: #d7e6f4; font-size: 13px; }
-    .feeding-name { position: relative; z-index: 1; margin: 22px 0 0; font-size: 15px; font-weight: 750; }
+    .feeding-name { position: relative; z-index: 1; margin: 9px 0 0; font-size: 13px; font-weight: 400; }
     .feeding-note { position: relative; z-index: 1; margin: 6px 0 0; color: #c7dced; font-size: 11px; }
+    .feeding-form { position: relative; z-index: 1; display: grid; gap: 8px; margin-top: 25px; padding-top: 18px; border-top: 1px solid rgba(255,255,255,.3); }
+    .feeding-input { box-sizing: border-box; min-width: 0; width: 100%; padding: 10px 11px; border: 1px solid rgba(255,255,255,.4); border-radius: 9px; background: rgba(255,255,255,.12); color: white; font: inherit; }
+    .feeding-input::placeholder { color: #d7e8f6; }
+    .feeding-submit { flex: 0 0 auto; padding: 9px 11px; border: 0; border-radius: 9px; background: white; color: var(--blue); font-weight: 750; cursor: pointer; }
     .how-card { padding: 21px 22px; }
     .how-card h2 { margin-bottom: 15px; font-size: 16px; }
     .steps { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
@@ -128,7 +130,7 @@
       .slots-panel { padding: 20px 16px; }
       .slot { gap: 9px; padding: 11px 10px; }
       .slot-time { width: 48px; flex-basis: 48px; font-size: 15px; }
-      .choose-button, .cancel-button { padding: 9px 10px; font-size: 11px; }
+      .choose-button { padding: 9px 10px; font-size: 11px; }
       .side-column { grid-template-columns: 1fr 1fr; align-items: stretch; }
       .feeding-card, .how-card { padding: 18px; }
     }
@@ -187,10 +189,15 @@
           <section class="panel feeding-card" aria-labelledby="feeding-title">
             <p class="feeding-label">Забота о Борисе</p>
             <div class="feeding-icon" aria-hidden="true">♥</div>
-            <h2 id="feeding-title">Последнее кормление</h2>
-            <p class="feeding-time"><time datetime="2026-12-15T08:15">Сегодня, 08:15</time></p>
-            <p class="feeding-name">Илья Примеров</p>
-            <p class="feeding-note">Демонстрационные данные</p>
+            <h2 id="feeding-title">Забота о Борисе</h2>
+            <p class="feeding-time">Последнее кормление: <time id="feeding-time">нет отметок</time></p>
+            <p class="feeding-name">Кто кормил: <span id="feeding-name">пока не отмечено</span></p>
+            <form class="feeding-form" id="feeding-form">
+              <label class="feeding-prompt" for="feeding-employee">Кто выполнил кормление?</label>
+              <input class="feeding-input" id="feeding-employee" maxlength="100" aria-label="ФИО сотрудника" placeholder="Введите ФИО" required>
+              <button class="feeding-submit" type="submit">Отметить</button>
+            </form>
+            <p class="feeding-note" id="feeding-feedback" role="status" aria-live="polite"></p>
           </section>
 
           <section class="panel how-card" aria-labelledby="how-title">
@@ -287,26 +294,7 @@
           const button = document.createElement("button");
           button.type = "button";
           if (name) {
-            button.className = "cancel-button";
-            button.textContent = "Отменить запись";
-            button.setAttribute("aria-label", `Отменить запись на ${time}, записан ${name}`);
-            button.addEventListener("click", async () => {
-              button.disabled = true;
-              try {
-                const result = await api("/api/reset", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ slotId: time })
-                });
-                bookings[time] = "";
-                if (selectedTime === time) selectedTime = "";
-                renderSlots();
-                announce(result.message || `Запись на ${time} отменена. Слот снова свободен.`);
-              } catch (error) {
-                button.disabled = false;
-                announce(error.message);
-              }
-            });
+            button.remove();
           } else {
             button.className = "choose-button";
             button.textContent = selectedTime === time ? "Выбрано" : "Выбрать слот";
@@ -320,7 +308,7 @@
               nameInput.focus();
             });
           }
-          row.append(button);
+          if (!name) row.append(button);
           slotList.append(row);
         });
         updateFreeCount();
@@ -340,7 +328,38 @@
           form.hidden = true;
         }
         renderSlots();
+        renderFeeding(menu.feeding);
       }
+
+      function renderFeeding(feeding) {
+        const time = document.querySelector("#feeding-time");
+        const name = document.querySelector("#feeding-name");
+        if (!feeding) {
+          time.textContent = "Нет отметок";
+          time.removeAttribute("datetime");
+          name.textContent = "Пока не отмечено";
+          return;
+        }
+        const date = new Date(feeding.fedAt);
+        time.dateTime = feeding.fedAt;
+        time.textContent = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Moscow" }).format(date);
+        name.textContent = feeding.employeeName;
+      }
+
+      document.querySelector("#feeding-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        const input = document.querySelector("#feeding-employee");
+        const feedback = document.querySelector("#feeding-feedback");
+        const button = event.currentTarget.querySelector("button");
+        button.disabled = true;
+        try {
+          const result = await api("/api/feeding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fullName: input.value.trim().replace(/\s+/g, " ") }) });
+          renderFeeding(result.feeding);
+          input.value = "";
+          feedback.textContent = result.message;
+        } catch (error) { feedback.textContent = error.message; }
+        finally { button.disabled = false; }
+      });
 
       form.addEventListener("submit", async event => {
         event.preventDefault();

@@ -3,12 +3,31 @@
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
+const Database = require("better-sqlite3");
 
 const SLOT_TIMES = ["09:00", "11:00", "13:00", "15:00", "17:00"];
 const MAX_BODY_BYTES = 16 * 1024;
 const INDEX_PATH = path.join(__dirname, "index.html");
-const slots = SLOT_TIMES.map(time => ({ id: time, time, employeeName: null }));
+const db = new Database(path.join(__dirname, "boris.sqlite"));
+db.exec(`CREATE TABLE IF NOT EXISTS walk_slots (id INTEGER PRIMARY KEY AUTOINCREMENT, walk_date TEXT NOT NULL, slot_time TEXT NOT NULL, booked_by TEXT, booked_at TEXT, UNIQUE (walk_date, slot_time), CHECK ((booked_by IS NULL AND booked_at IS NULL) OR (booked_by IS NOT NULL AND booked_at IS NOT NULL))); CREATE TABLE IF NOT EXISTS feedings (id INTEGER PRIMARY KEY AUTOINCREMENT, employee_name TEXT NOT NULL, fed_at TEXT NOT NULL);`);
+const ensureSlots = db.prepare("INSERT INTO walk_slots (walk_date, slot_time) VALUES (?, ?) ON CONFLICT (walk_date, slot_time) DO NOTHING");
+const getSlots = db.prepare("SELECT slot_time AS id, slot_time AS time, booked_by AS employeeName FROM walk_slots WHERE walk_date = ? ORDER BY slot_time");
+const getSlot = db.prepare("SELECT slot_time AS id, slot_time AS time, booked_by AS employeeName FROM walk_slots WHERE walk_date = ? AND slot_time = ?");
+const bookSlot = db.prepare("UPDATE walk_slots SET booked_by = ?, booked_at = ? WHERE walk_date = ? AND slot_time = ? AND booked_by IS NULL");
+const latestFeeding = db.prepare("SELECT employee_name AS employeeName, fed_at AS fedAt FROM feedings ORDER BY id DESC LIMIT 1");
+const insertFeeding = db.prepare("INSERT INTO feedings (employee_name, fed_at) VALUES (?, ?)");
 let selectedSlot = null;
+
+function today() {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  return `${parts.find(part => part.type === "year").value}-${parts.find(part => part.type === "month").value}-${parts.find(part => part.type === "day").value}`;
+}
+
+function initializeToday() {
+  const date = today();
+  for (const time of SLOT_TIMES) ensureSlots.run(date, time);
+  return date;
+}
 
 function sendJson(response, statusCode, payload) {
   const body = JSON.stringify(payload);
@@ -72,10 +91,6 @@ function readJsonBody(request) {
   });
 }
 
-function getSlot(slotId) {
-  return slots.find(slot => slot.id === slotId);
-}
-
 function publicSlot(slot) {
   return {
     id: slot.id,
@@ -106,11 +121,29 @@ async function handleRequest(request, response) {
   }
 
   if (request.method === "GET" && pathname === "/api/menu") {
+    const date = initializeToday();
     sendJson(response, 200, {
       ok: true,
       selectedSlot,
-      slots: slots.map(publicSlot)
+      date,
+      slots: getSlots.all(date).map(publicSlot),
+      feeding: latestFeeding.get() || null
     });
+    return;
+  }
+
+  if (request.method === "POST" && pathname === "/api/feeding") {
+    let data;
+    try { data = await readJsonBody(request); }
+    catch (error) { sendJson(response, error.statusCode || 400, { ok: false, message: error.message }); return; }
+    const employeeName = String(data.fullName ?? "").trim().replace(/\s+/g, " ");
+    if (!employeeName || employeeName.length > 100) {
+      sendJson(response, 400, { ok: false, message: "Введите синтетическое ФИО длиной до 100 символов." });
+      return;
+    }
+    const fedAt = new Date().toISOString();
+    insertFeeding.run(employeeName, fedAt);
+    sendJson(response, 201, { ok: true, feeding: { employeeName, fedAt }, message: "Отметка о кормлении сохранена." });
     return;
   }
 
@@ -119,7 +152,7 @@ async function handleRequest(request, response) {
     return;
   }
 
-  if (request.method === "POST" && (pathname === "/api/selection" || pathname === "/api/reset")) {
+  if (request.method === "POST" && pathname === "/api/selection") {
     let data;
     try {
       data = await readJsonBody(request);
@@ -128,40 +161,29 @@ async function handleRequest(request, response) {
       return;
     }
 
-    const slot = getSlot(data.slotId);
+    const date = initializeToday();
+    const slot = getSlot.get(date, data.slotId);
     if (!slot) {
       sendJson(response, 400, { ok: false, message: "Неизвестный слот прогулки." });
       return;
     }
 
-    if (pathname === "/api/selection") {
-      const employeeName = String(data.fullName ?? "").trim().replace(/\s+/g, " ");
-      if (!employeeName || employeeName.length > 100) {
-        sendJson(response, 400, { ok: false, message: "Введите ФИО длиной до 100 символов." });
-        return;
-      }
-      if (slot.employeeName) {
-        sendJson(response, 409, { ok: false, message: "Этот слот уже занят. Выберите другое время." });
-        return;
-      }
-      slot.employeeName = employeeName;
-      selectedSlot = slot.id;
-      sendJson(response, 201, {
-        ok: true,
-        selectedSlot,
-        slot: publicSlot(slot),
-        message: `Готово! Вы записаны на ${slot.time}.`
-      });
+    const employeeName = String(data.fullName ?? "").trim().replace(/\s+/g, " ");
+    if (!employeeName || employeeName.length > 100) {
+      sendJson(response, 400, { ok: false, message: "Введите ФИО длиной до 100 символов." });
       return;
     }
-
-    slot.employeeName = null;
-    if (selectedSlot === slot.id) selectedSlot = null;
-    sendJson(response, 200, {
+    if (bookSlot.run(employeeName, new Date().toISOString(), date, slot.id).changes === 0) {
+      sendJson(response, 409, { ok: false, message: "Этот слот уже занят. Выберите другое время." });
+      return;
+    }
+    const bookedSlot = getSlot.get(date, slot.id);
+    selectedSlot = slot.id;
+    sendJson(response, 201, {
       ok: true,
       selectedSlot,
-      slot: publicSlot(slot),
-      message: `Запись на ${slot.time} отменена. Слот снова свободен.`
+      slot: publicSlot(bookedSlot),
+      message: `Готово! Вы записаны на ${slot.time}.`
     });
     return;
   }
