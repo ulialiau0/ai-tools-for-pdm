@@ -8,7 +8,11 @@ const Database = require("better-sqlite3");
 const SLOT_TIMES = ["09:00", "11:00", "13:00", "15:00", "17:00"];
 const MAX_BODY_BYTES = 16 * 1024;
 const INDEX_PATH = path.join(__dirname, "index.html");
-const db = new Database(path.join(__dirname, "boris.sqlite"));
+const STORAGE_DIR = "/data";
+const DATABASE_PATH = fs.existsSync(STORAGE_DIR)
+  ? path.join(STORAGE_DIR, "boris.sqlite")
+  : path.join(__dirname, "boris.sqlite");
+const db = new Database(DATABASE_PATH);
 db.exec(`CREATE TABLE IF NOT EXISTS walk_slots (id INTEGER PRIMARY KEY AUTOINCREMENT, walk_date TEXT NOT NULL, slot_time TEXT NOT NULL, booked_by TEXT, booked_at TEXT, UNIQUE (walk_date, slot_time), CHECK ((booked_by IS NULL AND booked_at IS NULL) OR (booked_by IS NOT NULL AND booked_at IS NOT NULL))); CREATE TABLE IF NOT EXISTS feedings (id INTEGER PRIMARY KEY AUTOINCREMENT, employee_name TEXT NOT NULL, fed_at TEXT NOT NULL);`);
 const ensureSlots = db.prepare("INSERT INTO walk_slots (walk_date, slot_time) VALUES (?, ?) ON CONFLICT (walk_date, slot_time) DO NOTHING");
 const getSlots = db.prepare("SELECT slot_time AS id, slot_time AS time, booked_by AS employeeName FROM walk_slots WHERE walk_date = ? ORDER BY slot_time");
